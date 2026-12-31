@@ -138,3 +138,42 @@ func TestClientPublishAndReactionEndpoints(t *testing.T) {
 		t.Errorf("commit comment missing path/position: %+v", reqs[2].body)
 	}
 }
+
+func TestClientAddReactionByNodeIDGraphQL(t *testing.T) {
+	returnErr := false
+	var gotPath string
+	var gotVars map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var payload struct {
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		gotVars = payload.Variables
+		w.Header().Set("Content-Type", "application/json")
+		if returnErr {
+			_, _ = w.Write([]byte(`{"errors":[{"message":"permission denied"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"addReaction":{"reaction":{"content":"EYES"}}}}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient("ubap", "go-shop", "tok", srv.URL, nil, srv.Client(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := client.AddReactionByNodeID(context.Background(), "PRR_kwDO123", "eyes"); err != nil {
+		t.Fatalf("AddReactionByNodeID unexpected error: %v", err)
+	}
+	if gotPath != "/graphql" {
+		t.Fatalf("path = %q, want /graphql", gotPath)
+	}
+	if gotVars["subjectId"] != "PRR_kwDO123" || gotVars["content"] != "EYES" {
+		t.Fatalf("unexpected variables: %+v", gotVars)
+	}
+
+	returnErr = true
+	err := client.AddReactionByNodeID(context.Background(), "PRR_kwDO123", "eyes")
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("expected GraphQL error, got %v", err)
+	}
+}

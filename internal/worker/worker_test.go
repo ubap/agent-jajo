@@ -24,6 +24,10 @@ func (f *fakeGHAdapter) AddReaction(_ context.Context, _ domain.EventType, _ int
 	f.reactions = append(f.reactions, content)
 	return nil
 }
+func (f *fakeGHAdapter) AddReactionByNodeID(_ context.Context, nodeID, content string) error {
+	f.reactions = append(f.reactions, "graphql:"+nodeID+":"+content)
+	return nil
+}
 func (f *fakeGHAdapter) Hydrate(_ context.Context, ev domain.CommentEvent) (domain.HydratedContext, error) {
 	hc := f.hydrated
 	hc.Event = ev
@@ -254,5 +258,40 @@ func TestWorkerFollowUpInheritsModelFromThreadAndSkipsNonBotThread(t *testing.T)
 	stats, _ := store.Stats(ctx)
 	if stats.Done != 2 {
 		t.Fatalf("expected 2 done jobs, got %+v", stats)
+	}
+}
+
+func TestWorkerAddsGraphQLReactionToPRReview(t *testing.T) {
+	ctx := context.Background()
+	store, err := queue.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	_, err = store.Enqueue(ctx, domain.CommentEvent{
+		EventKey:  domain.MakeEventKey("ubap/go-shop", domain.EventTypePRReview, 6573),
+		Repo:      "ubap/go-shop",
+		Type:      domain.EventTypePRReview,
+		PRNumber:  20,
+		CommentID: 6573,
+		RootID:    6573,
+		CommitSHA: "sha1",
+		Author:    "ubap",
+		Body:      "@gemini do you approve?",
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	gh := &fakeGHAdapter{hydrated: domain.HydratedContext{ReviewNodeID: "PRR_kwDO_abc"}}
+	rn := &fakeRunner{res: runner.RunResult{Stdout: "Yes!"}}
+	w := New(testWorkerConfig(), store, gh, &fakeWorktree{}, rn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := w.Drain(ctx); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	if len(gh.reactions) != 1 || gh.reactions[0] != "graphql:PRR_kwDO_abc:eyes" {
+		t.Fatalf("expected GraphQL eyes reaction, got %+v", gh.reactions)
 	}
 }

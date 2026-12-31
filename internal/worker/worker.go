@@ -36,6 +36,7 @@ type JobStore interface {
 // GitHubAdapter abstracts GitHub side effects performed by Worker.
 type GitHubAdapter interface {
 	AddReaction(ctx context.Context, eventType domain.EventType, commentID int64, content string) error
+	AddReactionByNodeID(ctx context.Context, nodeID, content string) error
 	Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.HydratedContext, error)
 	ReplyToPRReviewComment(ctx context.Context, prNumber int, rootCommentID int64, body string) error
 	CreateIssueComment(ctx context.Context, prNumber int, body string) error
@@ -255,7 +256,13 @@ func (w *Worker) processJob(ctx context.Context, job *queue.Job) {
 	}
 
 	// 2. Add 👀 reaction (best effort; errors are logged but do not abort the job).
-	if job.EventType != domain.EventTypePRReview {
+	if job.EventType == domain.EventTypePRReview {
+		if hydrated.ReviewNodeID != "" {
+			if err := w.gh.AddReactionByNodeID(ctx, hydrated.ReviewNodeID, "eyes"); err != nil {
+				log.Warn("failed adding eyes reaction to PR review", "error", err)
+			}
+		}
+	} else {
 		if err := w.gh.AddReaction(ctx, job.EventType, job.CommentID, "eyes"); err != nil {
 			log.Warn("failed adding eyes reaction", "error", err)
 		}

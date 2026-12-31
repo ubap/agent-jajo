@@ -119,6 +119,7 @@ type IssueComment struct {
 // PRReview represents a pull request review summary submitted via "Submit review".
 type PRReview struct {
 	ID          int64     `json:"id"`
+	NodeID      string    `json:"node_id"`
 	User        User      `json:"user"`
 	Body        string    `json:"body"`
 	State       string    `json:"state"`
@@ -187,6 +188,12 @@ func (c *Client) ListPRReviews(ctx context.Context, prNumber int, useETag bool) 
 	return getPaginatedJSON[PRReview](ctx, c, path, useETag)
 }
 
+func (c *Client) GetPRReview(ctx context.Context, prNumber int, reviewID int64) (PRReview, error) {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews/%d", url.PathEscape(c.owner), url.PathEscape(c.repo), prNumber, reviewID)
+	rev, _, err := getJSON[PRReview](ctx, c, path, false)
+	return rev, err
+}
+
 func (c *Client) ListPRCommits(ctx context.Context, prNumber int, useETag bool) ([]PRCommit, bool, error) {
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100", url.PathEscape(c.owner), url.PathEscape(c.repo), prNumber)
 	return getPaginatedJSON[PRCommit](ctx, c, path, useETag)
@@ -241,6 +248,93 @@ func (c *Client) AddReaction(ctx context.Context, eventType domain.EventType, co
 		return fmt.Errorf("unsupported event type for reaction: %s", eventType)
 	}
 	return c.postJSON(ctx, path, map[string]string{"content": content})
+}
+
+// AddReactionByNodeID adds a reaction via GitHub's GraphQL API (used for pull_request_review,
+// which has no REST reactions endpoint).
+func (c *Client) AddReactionByNodeID(ctx context.Context, nodeID, content string) error {
+	if strings.TrimSpace(nodeID) == "" {
+		return fmt.Errorf("node_id must not be empty")
+	}
+	payload := map[string]any{
+		"query": `mutation($subjectId: ID!, $content: ReactionContent!) { addReaction(input: {subjectId: $subjectId, content: $content}) { reaction { content } } }`,
+		"variables": map[string]string{
+			"subjectId": nodeID,
+			"content":   graphqlReactionContent(content),
+		},
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	fullURL := c.baseURL + "/graphql"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	if err := c.setHeaders(ctx, req); err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	c.logRateLimit(resp, fullURL)
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     http.MethodPost,
+			URL:        fullURL,
+			Body:       strings.TrimSpace(string(raw)),
+		}
+	}
+	var gqlResp struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &gqlResp); err != nil {
+		return fmt.Errorf("decode graphql response: %w", err)
+	}
+	if len(gqlResp.Errors) > 0 {
+		msgs := make([]string, 0, len(gqlResp.Errors))
+		for _, e := range gqlResp.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		return fmt.Errorf("github graphql addReaction failed: %s", strings.Join(msgs, "; "))
+	}
+	return nil
+}
+
+func graphqlReactionContent(content string) string {
+	switch strings.ToLower(strings.TrimSpace(content)) {
+	case "eyes":
+		return "EYES"
+	case "+1":
+		return "THUMBS_UP"
+	case "-1":
+		return "THUMBS_DOWN"
+	case "laugh":
+		return "LAUGH"
+	case "confused":
+		return "CONFUSED"
+	case "heart":
+		return "HEART"
+	case "hooray":
+		return "HOORAY"
+	case "rocket":
+		return "ROCKET"
+	default:
+		return strings.ToUpper(strings.TrimSpace(content))
+	}
 }
 
 func (c *Client) setHeaders(ctx context.Context, req *http.Request) error {

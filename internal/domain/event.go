@@ -177,6 +177,7 @@ type HydratedContext struct {
 	CommitStat     string
 	ThreadComments    []ThreadComment
 	RecentComments    []ThreadComment
+	ReviewNodeID      string
 	ThreadHasBotReply bool
 	AlreadyReplied    bool
 }

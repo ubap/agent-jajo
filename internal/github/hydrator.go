@@ -144,6 +144,11 @@ func (h *Hydrator) Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.
 		}
 
 	case domain.EventTypeIssueComment, domain.EventTypePRReview:
+		if ev.Type == domain.EventTypePRReview {
+			if rev, revErr := h.client.GetPRReview(ctx, ev.PRNumber, ev.CommentID); revErr == nil {
+				hc.ReviewNodeID = rev.NodeID
+			}
+		}
 		comments, _, err := h.client.ListIssueComments(ctx, ev.PRNumber, false)
 		if err != nil {
 			return hc, fmt.Errorf("hydrate issue comments for PR #%d: %w", ev.PRNumber, err)

@@ -88,6 +88,10 @@ func (a *githubAdapter) AddReaction(ctx context.Context, eventType domain.EventT
 	return a.client.AddReaction(ctx, eventType, commentID, content)
 }
 
+func (a *githubAdapter) AddReactionByNodeID(ctx context.Context, nodeID, content string) error {
+	return a.client.AddReactionByNodeID(ctx, nodeID, content)
+}
+
 func (a *githubAdapter) Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.HydratedContext, error) {
 	return a.hydrator.Hydrate(ctx, ev)
 }
