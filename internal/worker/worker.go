@@ -229,14 +229,8 @@ func (w *Worker) processJob(ctx context.Context, job *queue.Job) {
 	)
 	log.Info("processing job")
 
-	// 1. Add 👀 reaction (best effort; errors are logged but do not abort the job).
-	if job.EventType != domain.EventTypePRReview {
-		if err := w.gh.AddReaction(ctx, job.EventType, job.CommentID, "eyes"); err != nil {
-			log.Warn("failed adding eyes reaction", "error", err)
-		}
-	}
-
-	// 2. Hydrate full context from GitHub API.
+	// 1. Hydrate full context from GitHub API first so webhook follow-ups outside
+	// bot threads can be skipped before adding any 👀 reaction.
 	hydrated, err := w.gh.Hydrate(ctx, job.ToEvent())
 	if err != nil {
 		w.handleRetry(ctx, job, log, fmt.Errorf("hydrate context: %w", err))
@@ -251,12 +245,24 @@ func (w *Worker) processJob(ctx context.Context, job *queue.Job) {
 		return
 	}
 
-	// 3. Select model based on trigger.
-	_, isFast := domain.MatchTrigger(hydrated.Event.Body, w.cfg.GitHub.Trigger, w.cfg.GitHub.FastTrigger)
-	model := w.cfg.Agent.Model
-	if isFast {
-		model = w.cfg.Agent.FastModel
+	matched, _ := domain.MatchTrigger(hydrated.Event.Body, w.cfg.GitHub.Trigger, w.cfg.GitHub.FastTrigger)
+	if !matched && (!w.cfg.AutoReplyInThreads() || !hydrated.ThreadHasBotReply) {
+		log.Info("ignoring non-trigger comment outside bot thread")
+		if err := w.store.MarkDone(ctx, job.ID); err != nil {
+			log.Error("failed marking job done", "error", err)
+		}
+		return
 	}
+
+	// 2. Add 👀 reaction (best effort; errors are logged but do not abort the job).
+	if job.EventType != domain.EventTypePRReview {
+		if err := w.gh.AddReaction(ctx, job.EventType, job.CommentID, "eyes"); err != nil {
+			log.Warn("failed adding eyes reaction", "error", err)
+		}
+	}
+
+	// 3. Select model based on current comment trigger, or inherit from the thread's latest trigger.
+	model := w.selectModel(hydrated)
 
 	// 4. Create isolated detached git worktree on tmpfs.
 	wtPath, cleanup, err := w.git.PrepareWorktree(ctx, job.ID, hydrated.CheckoutSHA)
@@ -315,6 +321,29 @@ func (w *Worker) processJob(ctx context.Context, job *queue.Job) {
 		return
 	}
 	log.Info("job completed", "model", model)
+}
+
+func (w *Worker) selectModel(hydrated domain.HydratedContext) string {
+	if matched, isFast := domain.MatchTrigger(hydrated.Event.Body, w.cfg.GitHub.Trigger, w.cfg.GitHub.FastTrigger); matched {
+		if isFast {
+			return w.cfg.Agent.FastModel
+		}
+		return w.cfg.Agent.Model
+	}
+	// Follow-up without explicit trigger: inherit model from the most recent triggering user comment in the thread.
+	for i := len(hydrated.ThreadComments) - 1; i >= 0; i-- {
+		tc := hydrated.ThreadComments[i]
+		if tc.IsBot || tc.ID == hydrated.Event.CommentID {
+			continue
+		}
+		if matched, isFast := domain.MatchTrigger(tc.Body, w.cfg.GitHub.Trigger, w.cfg.GitHub.FastTrigger); matched {
+			if isFast {
+				return w.cfg.Agent.FastModel
+			}
+			return w.cfg.Agent.Model
+		}
+	}
+	return w.cfg.Agent.Model
 }
 
 func (w *Worker) publishReply(ctx context.Context, job *queue.Job, hydrated domain.HydratedContext, body string) error {

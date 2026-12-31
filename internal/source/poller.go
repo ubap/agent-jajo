@@ -191,7 +191,7 @@ func (p *PollerSource) listTargetPRs(ctx context.Context) ([]gh.PullRequest, err
 	return prs, nil
 }
 
-func (p *PollerSource) shouldEmit(ctx context.Context, ev domain.CommentEvent, repliedMarkers map[string]struct{}) bool {
+func (p *PollerSource) shouldEmit(ctx context.Context, ev domain.CommentEvent, repliedMarkers map[string]struct{}, allowWithoutTrigger bool) bool {
 	if domain.IsBotComment(ev.Body) {
 		return false
 	}
@@ -201,9 +201,11 @@ func (p *PollerSource) shouldEmit(ctx context.Context, ev domain.CommentEvent, r
 	if !ev.CreatedAt.IsZero() && ev.CreatedAt.Before(p.startedAt) {
 		return false
 	}
-	matched, _ := domain.MatchTrigger(ev.Body, p.cfg.GitHub.Trigger, p.cfg.GitHub.FastTrigger)
-	if !matched {
-		return false
+	if !allowWithoutTrigger {
+		matched, _ := domain.MatchTrigger(ev.Body, p.cfg.GitHub.Trigger, p.cfg.GitHub.FastTrigger)
+		if !matched {
+			return false
+		}
 	}
 	if _, replied := repliedMarkers[domain.MarkerKey(ev.Type, ev.CommentID)]; replied {
 		return false
@@ -260,6 +262,13 @@ func (p *PollerSource) pollPRReviewComments(ctx context.Context, pr gh.PullReque
 		})
 		// Trigger ONLY if the latest comment in the thread satisfies all rules.
 		last := group[len(group)-1]
+		hasBotReply := false
+		for _, prev := range group[:len(group)-1] {
+			if domain.IsBotComment(prev.Body) {
+				hasBotReply = true
+				break
+			}
+		}
 		line := last.Line
 		if line == nil {
 			line = last.OriginalLine
@@ -283,7 +292,7 @@ func (p *PollerSource) pollPRReviewComments(ctx context.Context, pr gh.PullReque
 			Line:      line,
 			CreatedAt: last.CreatedAt.UTC(),
 		}
-		if !p.shouldEmit(ctx, ev, replied) {
+		if !p.shouldEmit(ctx, ev, replied, p.cfg.AutoReplyInThreads() && hasBotReply) {
 			continue
 		}
 		if err := emit(ev); err != nil {
@@ -325,7 +334,7 @@ func (p *PollerSource) pollIssueComments(ctx context.Context, pr gh.PullRequest,
 			Body:      c.Body,
 			CreatedAt: c.CreatedAt.UTC(),
 		}
-		if !p.shouldEmit(ctx, ev, replied) {
+		if !p.shouldEmit(ctx, ev, replied, false) {
 			continue
 		}
 		if err := emit(ev); err != nil {
@@ -362,7 +371,7 @@ func (p *PollerSource) pollPRReviews(ctx context.Context, pr gh.PullRequest, iss
 			Body:      r.Body,
 			CreatedAt: r.SubmittedAt.UTC(),
 		}
-		if !p.shouldEmit(ctx, ev, issueMarkers) {
+		if !p.shouldEmit(ctx, ev, issueMarkers, false) {
 			continue
 		}
 		if err := emit(ev); err != nil {
@@ -408,7 +417,69 @@ func (p *PollerSource) pollPRCommitComments(ctx context.Context, pr gh.PullReque
 			}
 		}
 
+		// Partition commit comments into inline threads (path + position) and non-inline comments.
+		inlineThreads := make(map[string][]gh.CommitComment)
+		var standalone []gh.CommitComment
 		for _, c := range comments {
+			if c.Path != "" && c.Position != nil {
+				key := fmt.Sprintf("%s:%d", c.Path, *c.Position)
+				inlineThreads[key] = append(inlineThreads[key], c)
+			} else {
+				standalone = append(standalone, c)
+			}
+		}
+
+		threadKeys := make([]string, 0, len(inlineThreads))
+		for k := range inlineThreads {
+			threadKeys = append(threadKeys, k)
+		}
+		sort.Strings(threadKeys)
+
+		for _, key := range threadKeys {
+			group := inlineThreads[key]
+			sort.Slice(group, func(i, j int) bool {
+				if !group[i].CreatedAt.Equal(group[j].CreatedAt) {
+					return group[i].CreatedAt.Before(group[j].CreatedAt)
+				}
+				return group[i].ID < group[j].ID
+			})
+			last := group[len(group)-1]
+			hasBotReply := false
+			for _, prev := range group[:len(group)-1] {
+				if domain.IsBotComment(prev.Body) {
+					hasBotReply = true
+					break
+				}
+			}
+			sha := last.CommitID
+			if sha == "" {
+				sha = cm.SHA
+			}
+			ev := domain.CommentEvent{
+				EventKey:  domain.MakeEventKey(p.cfg.GitHub.Repo, domain.EventTypeCommitComment, last.ID),
+				Repo:      p.cfg.GitHub.Repo,
+				Type:      domain.EventTypeCommitComment,
+				PRNumber:  pr.Number,
+				CommentID: last.ID,
+				RootID:    last.ID,
+				CommitSHA: sha,
+				Author:    last.User.Login,
+				Body:      last.Body,
+				Path:      last.Path,
+				Position:  last.Position,
+				Line:      last.Line,
+				CreatedAt: last.CreatedAt.UTC(),
+			}
+			if !p.shouldEmit(ctx, ev, replied, p.cfg.AutoReplyInThreads() && hasBotReply) {
+				continue
+			}
+			if err := emit(ev); err != nil {
+				return emitted, err
+			}
+			emitted++
+		}
+
+		for _, c := range standalone {
 			sha := c.CommitID
 			if sha == "" {
 				sha = cm.SHA
@@ -428,7 +499,7 @@ func (p *PollerSource) pollPRCommitComments(ctx context.Context, pr gh.PullReque
 				Line:      c.Line,
 				CreatedAt: c.CreatedAt.UTC(),
 			}
-			if !p.shouldEmit(ctx, ev, replied) {
+			if !p.shouldEmit(ctx, ev, replied, false) {
 				continue
 			}
 			if err := emit(ev); err != nil {

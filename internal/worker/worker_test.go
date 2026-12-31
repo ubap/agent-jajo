@@ -176,3 +176,83 @@ func TestWorkerPausesOnAuthRequiredWithoutConsumingAttempts(t *testing.T) {
 		t.Fatalf("expected job requeued as pending, got %+v", stats)
 	}
 }
+
+func TestWorkerFollowUpInheritsModelFromThreadAndSkipsNonBotThread(t *testing.T) {
+	ctx := context.Background()
+	store, err := queue.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	// Case 1: follow-up without trigger in a bot thread started with @gemini-fast -> inherits fast model.
+	_, err = store.Enqueue(ctx, domain.CommentEvent{
+		EventKey:  domain.MakeEventKey("ubap/go-shop", domain.EventTypePRReviewComment, 202),
+		Repo:      "ubap/go-shop",
+		Type:      domain.EventTypePRReviewComment,
+		PRNumber:  20,
+		CommentID: 202,
+		RootID:    200,
+		CommitSHA: "sha1",
+		Author:    "ubap",
+		Body:      "a czemu tak?",
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	gh := &fakeGHAdapter{
+		hydrated: domain.HydratedContext{
+			ThreadHasBotReply: true,
+			ThreadComments: []domain.ThreadComment{
+				{ID: 200, Author: "ubap", Body: "@gemini-fast sprawdź", IsBot: false},
+				{ID: 201, Author: "bot-jajo[bot]", Body: "ok\n" + domain.ReplyMarker(domain.EventTypePRReviewComment, 200), IsBot: true},
+				{ID: 202, Author: "ubap", Body: "a czemu tak?", IsBot: false},
+			},
+		},
+	}
+	wt := &fakeWorktree{}
+	rn := &fakeRunner{res: runner.RunResult{Stdout: "Bo tak!"}}
+	w := New(testWorkerConfig(), store, gh, wt, rn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if _, err := w.Drain(ctx); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	if rn.model != "Gemini Hydrogen (Medium)" {
+		t.Fatalf("expected inherited fast model, got %q", rn.model)
+	}
+	if len(gh.replied) != 1 || len(gh.reactions) != 1 {
+		t.Fatalf("expected 1 reply and 1 reaction, got replied=%d reactions=%d", len(gh.replied), len(gh.reactions))
+	}
+
+	// Case 2: follow-up without trigger where bot has NOT replied -> skipped without reaction or runner call.
+	_, err = store.Enqueue(ctx, domain.CommentEvent{
+		EventKey:  domain.MakeEventKey("ubap/go-shop", domain.EventTypePRReviewComment, 305),
+		Repo:      "ubap/go-shop",
+		Type:      domain.EventTypePRReviewComment,
+		PRNumber:  20,
+		CommentID: 305,
+		RootID:    300,
+		CommitSHA: "sha1",
+		Author:    "ubap",
+		Body:      "nie do bota",
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	gh2 := &fakeGHAdapter{hydrated: domain.HydratedContext{ThreadHasBotReply: false}}
+	rn2 := &fakeRunner{res: runner.RunResult{Stdout: "should not run"}}
+	w2 := New(testWorkerConfig(), store, gh2, &fakeWorktree{}, rn2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := w2.Drain(ctx); err != nil {
+		t.Fatalf("Drain case 2: %v", err)
+	}
+	if len(gh2.replied) != 0 || len(gh2.reactions) != 0 || rn2.model != "" {
+		t.Fatalf("expected skipped non-bot thread, got replied=%d reactions=%d model=%q", len(gh2.replied), len(gh2.reactions), rn2.model)
+	}
+	stats, _ := store.Stats(ctx)
+	if stats.Done != 2 {
+		t.Fatalf("expected 2 done jobs, got %+v", stats)
+	}
+}

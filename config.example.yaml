@@ -10,6 +10,7 @@ github:
   allowed_authors: ["ubap"]
   trigger: "@gemini"
   fast_trigger: "@gemini-fast"
+  auto_reply_in_threads: true    # odpowiadaj w wątkach inline, w których bot już odpowiedział, bez ponownego triggera
   watch_prs: []                  # puste = wszystkie otwarte PR-y; albo np. [20]
   watch_commit_comments: true
 

@@ -58,9 +58,16 @@ type GitHubConfig struct {
 	AllowedAuthors      []string        `yaml:"allowed_authors"`
 	Trigger             string          `yaml:"trigger"`
 	FastTrigger         string          `yaml:"fast_trigger"`
+	AutoReplyInThreads  *bool           `yaml:"auto_reply_in_threads"`
 	WatchPRs            []int           `yaml:"watch_prs"`
 	WatchCommitComments bool            `yaml:"watch_commit_comments"`
 	APIBaseURL          string          `yaml:"api_base_url"`
+}
+
+// AutoReplyInThreads reports whether follow-up comments in inline threads where
+// the bot has already replied should trigger a response without repeating the trigger.
+func (c *Config) AutoReplyInThreads() bool {
+	return BoolValue(c.GitHub.AutoReplyInThreads, true)
 }
 
 // UsesGitHubApp reports whether the configuration authenticates as a GitHub App instead of a PAT.
@@ -156,6 +163,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.GitHub.FastTrigger == "" {
 		c.GitHub.FastTrigger = DefaultFastTrigger
+	}
+	if c.GitHub.AutoReplyInThreads == nil {
+		c.GitHub.AutoReplyInThreads = boolPtr(true)
 	}
 	if c.GitHub.APIBaseURL == "" {
 		c.GitHub.APIBaseURL = DefaultGitHubAPIBaseURL

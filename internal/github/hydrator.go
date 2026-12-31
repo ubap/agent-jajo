@@ -109,6 +109,10 @@ func (h *Hydrator) Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.
 			return thread[i].ID < thread[j].ID
 		})
 		for _, c := range thread {
+			isBot := domain.IsBotComment(c.Body)
+			if isBot && c.ID != ev.CommentID {
+				hc.ThreadHasBotReply = true
+			}
 			line := c.Line
 			if line == nil {
 				line = c.OriginalLine
@@ -121,7 +125,7 @@ func (h *Hydrator) Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.
 				Path:      c.Path,
 				Line:      line,
 				DiffHunk:  c.DiffHunk,
-				IsBot:     domain.IsBotComment(c.Body),
+				IsBot:     isBot,
 			})
 			if c.ID == ev.CommentID {
 				if c.CommitID != "" {
@@ -202,6 +206,25 @@ func (h *Hydrator) Hydrate(ctx context.Context, ev domain.CommentEvent) (domain.
 			}
 			return comments[i].ID < comments[j].ID
 		})
+		if hc.Path != "" && hc.Position != nil {
+			for _, c := range comments {
+				if c.Path == hc.Path && c.Position != nil && *c.Position == *hc.Position {
+					isBot := domain.IsBotComment(c.Body)
+					if isBot && c.ID != ev.CommentID {
+						hc.ThreadHasBotReply = true
+					}
+					hc.ThreadComments = append(hc.ThreadComments, domain.ThreadComment{
+						ID:        c.ID,
+						Author:    c.User.Login,
+						Body:      c.Body,
+						CreatedAt: c.CreatedAt,
+						Path:      c.Path,
+						Line:      c.Line,
+						IsBot:     isBot,
+					})
+				}
+			}
+		}
 		start := 0
 		if len(comments) > maxRecentComments {
 			start = len(comments) - maxRecentComments

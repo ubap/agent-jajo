@@ -175,7 +175,8 @@ type HydratedContext struct {
 	Line           *int
 	Position       *int
 	CommitStat     string
-	ThreadComments []ThreadComment
-	RecentComments []ThreadComment
-	AlreadyReplied bool
+	ThreadComments    []ThreadComment
+	RecentComments    []ThreadComment
+	ThreadHasBotReply bool
+	AlreadyReplied    bool
 }

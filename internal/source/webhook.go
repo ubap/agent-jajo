@@ -157,8 +157,13 @@ func (w *WebhookSource) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	matched, _ := domain.MatchTrigger(ev.Body, w.cfg.GitHub.Trigger, w.cfg.GitHub.FastTrigger)
 	if !matched {
-		rw.WriteHeader(http.StatusOK)
-		return
+		allowCandidate := w.cfg.AutoReplyInThreads() &&
+			((ev.Type == domain.EventTypePRReviewComment && ev.RootID != ev.CommentID) ||
+				(ev.Type == domain.EventTypeCommitComment && ev.Path != "" && ev.Position != nil))
+		if !allowCandidate {
+			rw.WriteHeader(http.StatusOK)
+			return
+		}
 	}
 
 	if emit == nil {

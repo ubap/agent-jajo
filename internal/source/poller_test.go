@@ -234,3 +234,72 @@ func TestPollerUsesCachedIssueMarkersOn304(t *testing.T) {
 		t.Fatalf("expected 0 emitted events, got %d", count)
 	}
 }
+
+func TestPollerAutoReplyInBotThreads(t *testing.T) {
+	startedAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	after := startedAt.Add(time.Minute)
+
+	reader := &fakeGHReader{
+		prs: []gh.PullRequest{{Number: 20, Head: gh.GitRef{SHA: "headsha"}}},
+		reviewComments: map[int][]gh.ReviewComment{
+			20: {
+				// Bot already replied -> follow-up 202 WITHOUT trigger MUST emit.
+				{ID: 200, User: gh.User{Login: "ubap"}, Body: "@gemini initial", CommitID: "c2", CreatedAt: after},
+				{ID: 201, InReplyToID: int64Ptr(200), User: gh.User{Login: "bot-jajo[bot]"}, Body: "answer\n" + domain.ReplyMarker(domain.EventTypePRReviewComment, 200), CommitID: "c2", CreatedAt: after.Add(time.Second)},
+				{ID: 202, InReplyToID: int64Ptr(200), User: gh.User{Login: "ubap"}, Body: "a czemu tak?", CommitID: "c2", Path: "main.go", Line: intPtr(10), CreatedAt: after.Add(2 * time.Second)},
+
+				// No bot reply in thread -> follow-up 301 WITHOUT trigger must NOT emit.
+				{ID: 300, User: gh.User{Login: "ubap"}, Body: "normal comment", CommitID: "c2", CreatedAt: after},
+				{ID: 301, InReplyToID: int64Ptr(300), User: gh.User{Login: "ubap"}, Body: "just talking", CommitID: "c2", CreatedAt: after.Add(time.Second)},
+			},
+		},
+		issueComments: map[int][]gh.IssueComment{
+			20: {
+				// Top-level issue comment WITHOUT trigger must NOT emit even after bot reply.
+				{ID: 400, User: gh.User{Login: "bot-jajo[bot]"}, Body: "answer\n" + domain.ReplyMarker(domain.EventTypeIssueComment, 399), CreatedAt: after},
+				{ID: 401, User: gh.User{Login: "ubap"}, Body: "unrelated PR chat", CreatedAt: after.Add(time.Second)},
+			},
+		},
+		commits: map[int][]gh.PRCommit{
+			20: {{SHA: "cm1"}},
+		},
+		commitComments: map[string][]gh.CommitComment{
+			"cm1": {
+				// Inline commit comment thread with bot reply -> follow-up 502 MUST emit.
+				{ID: 500, User: gh.User{Login: "ubap"}, Body: "@gemini check", CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after},
+				{ID: 501, User: gh.User{Login: "bot-jajo[bot]"}, Body: "ok\n" + domain.ReplyMarker(domain.EventTypeCommitComment, 500), CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after.Add(time.Second)},
+				{ID: 502, User: gh.User{Login: "ubap"}, Body: "możesz rozwinąć?", CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after.Add(2 * time.Second)},
+			},
+		},
+	}
+
+	// 1. Enabled (default true)
+	poller := NewPollerSource(testConfig(), reader, nil, startedAt, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var emitted []domain.CommentEvent
+	count, err := poller.PollOnce(context.Background(), func(ev domain.CommentEvent) error {
+		emitted = append(emitted, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("PollOnce error: %v", err)
+	}
+	if count != 2 || len(emitted) != 2 {
+		t.Fatalf("expected 2 auto-reply events, got %d: %+v", count, emitted)
+	}
+	if emitted[0].CommentID != 202 || emitted[1].CommentID != 502 {
+		t.Fatalf("expected comment IDs [202, 502], got [%d, %d]", emitted[0].CommentID, emitted[1].CommentID)
+	}
+
+	// 2. Explicitly disabled -> 0 emitted.
+	disabledCfg := testConfig()
+	f := false
+	disabledCfg.GitHub.AutoReplyInThreads = &f
+	pollerOff := NewPollerSource(disabledCfg, reader, nil, startedAt, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	countOff, err := pollerOff.PollOnce(context.Background(), func(ev domain.CommentEvent) error {
+		t.Fatalf("unexpected emitted event when auto_reply_in_threads=false: %+v", ev)
+		return nil
+	})
+	if err != nil || countOff != 0 {
+		t.Fatalf("expected 0 emitted when disabled, got (%d, %v)", countOff, err)
+	}
+}
