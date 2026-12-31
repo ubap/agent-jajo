@@ -246,7 +246,7 @@ func TestPollerAutoReplyInBotThreads(t *testing.T) {
 				// Bot already replied -> follow-up 202 WITHOUT trigger MUST emit.
 				{ID: 200, User: gh.User{Login: "ubap"}, Body: "@gemini initial", CommitID: "c2", CreatedAt: after},
 				{ID: 201, InReplyToID: int64Ptr(200), User: gh.User{Login: "bot-jajo[bot]"}, Body: "answer\n" + domain.ReplyMarker(domain.EventTypePRReviewComment, 200), CommitID: "c2", CreatedAt: after.Add(time.Second)},
-				{ID: 202, InReplyToID: int64Ptr(200), User: gh.User{Login: "ubap"}, Body: "a czemu tak?", CommitID: "c2", Path: "main.go", Line: intPtr(10), CreatedAt: after.Add(2 * time.Second)},
+				{ID: 202, InReplyToID: int64Ptr(200), User: gh.User{Login: "ubap"}, Body: "why is that?", CommitID: "c2", Path: "main.go", Line: intPtr(10), CreatedAt: after.Add(2 * time.Second)},
 
 				// No bot reply in thread -> follow-up 301 WITHOUT trigger must NOT emit.
 				{ID: 300, User: gh.User{Login: "ubap"}, Body: "normal comment", CommitID: "c2", CreatedAt: after},
@@ -268,7 +268,7 @@ func TestPollerAutoReplyInBotThreads(t *testing.T) {
 				// Inline commit comment thread with bot reply -> follow-up 502 MUST emit.
 				{ID: 500, User: gh.User{Login: "ubap"}, Body: "@gemini check", CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after},
 				{ID: 501, User: gh.User{Login: "bot-jajo[bot]"}, Body: "ok\n" + domain.ReplyMarker(domain.EventTypeCommitComment, 500), CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after.Add(time.Second)},
-				{ID: 502, User: gh.User{Login: "ubap"}, Body: "możesz rozwinąć?", CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after.Add(2 * time.Second)},
+				{ID: 502, User: gh.User{Login: "ubap"}, Body: "can you elaborate?", CommitID: "cm1", Path: "a.go", Position: intPtr(4), CreatedAt: after.Add(2 * time.Second)},
 			},
 		},
 	}

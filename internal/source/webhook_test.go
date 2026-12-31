@@ -143,7 +143,7 @@ func TestWebhookAcceptsAndMapsAllEventTypes(t *testing.T) {
 		{
 			name:     "inline review reply without trigger allowed for worker check",
 			event:    "pull_request_review_comment",
-			body:     `{"action":"created","repository":{"full_name":"ubap/go-shop"},"pull_request":{"number":20,"head":{"sha":"head"}},"comment":{"id":205,"in_reply_to_id":200,"user":{"login":"ubap"},"body":"a czemu tak?","commit_id":"abc","path":"a.go","line":10,"created_at":"2026-12-29T12:00:00Z"}}`,
+			body:     `{"action":"created","repository":{"full_name":"ubap/go-shop"},"pull_request":{"number":20,"head":{"sha":"head"}},"comment":{"id":205,"in_reply_to_id":200,"user":{"login":"ubap"},"body":"why is that?","commit_id":"abc","path":"a.go","line":10,"created_at":"2026-12-29T12:00:00Z"}}`,
 			wantCode: http.StatusAccepted,
 			wantEmit: true,
 			wantType: domain.EventTypePRReviewComment,

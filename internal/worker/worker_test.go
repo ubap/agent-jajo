@@ -199,7 +199,7 @@ func TestWorkerFollowUpInheritsModelFromThreadAndSkipsNonBotThread(t *testing.T)
 		RootID:    200,
 		CommitSHA: "sha1",
 		Author:    "ubap",
-		Body:      "a czemu tak?",
+		Body:      "why is that?",
 		CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
@@ -210,14 +210,14 @@ func TestWorkerFollowUpInheritsModelFromThreadAndSkipsNonBotThread(t *testing.T)
 		hydrated: domain.HydratedContext{
 			ThreadHasBotReply: true,
 			ThreadComments: []domain.ThreadComment{
-				{ID: 200, Author: "ubap", Body: "@gemini-fast sprawdź", IsBot: false},
+				{ID: 200, Author: "ubap", Body: "@gemini-fast check this", IsBot: false},
 				{ID: 201, Author: "bot-jajo[bot]", Body: "ok\n" + domain.ReplyMarker(domain.EventTypePRReviewComment, 200), IsBot: true},
-				{ID: 202, Author: "ubap", Body: "a czemu tak?", IsBot: false},
+				{ID: 202, Author: "ubap", Body: "why is that?", IsBot: false},
 			},
 		},
 	}
 	wt := &fakeWorktree{}
-	rn := &fakeRunner{res: runner.RunResult{Stdout: "Bo tak!"}}
+	rn := &fakeRunner{res: runner.RunResult{Stdout: "Because of X."}}
 	w := New(testWorkerConfig(), store, gh, wt, rn, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	if _, err := w.Drain(ctx); err != nil {
@@ -240,7 +240,7 @@ func TestWorkerFollowUpInheritsModelFromThreadAndSkipsNonBotThread(t *testing.T)
 		RootID:    300,
 		CommitSHA: "sha1",
 		Author:    "ubap",
-		Body:      "nie do bota",
+		Body:      "not for the bot",
 		CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {

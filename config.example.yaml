@@ -1,23 +1,23 @@
 github:
   repo: "ubap/go-shop"
-  # Opcja 1 (rekomendowana): GitHub App -> odpowiedzi jako <nazwa-app>[bot]
+  # Option 1 (recommended): GitHub App -> replies appear as <app-name>[bot]
   app:
-    app_id: 0                    # np. 6480551
-    installation_id: 0           # 0 = auto-detekcja dla repo
+    app_id: 0                    # e.g. 6480551
+    installation_id: 0           # 0 = auto-discover for repo
     private_key_file: "/run/secrets/github_app_private_key"
-  # Opcja 2 (zamiast app): Fine-grained PAT (używane gdy app.app_id == 0)
+  # Option 2 (instead of app): Fine-grained PAT (used when app.app_id == 0)
   # token_file: "/run/secrets/github_token"
   allowed_authors: ["ubap"]
   trigger: "@gemini"
   fast_trigger: "@gemini-fast"
-  auto_reply_in_threads: true    # odpowiadaj w wątkach inline, w których bot już odpowiedział, bez ponownego triggera
-  watch_prs: []                  # puste = wszystkie otwarte PR-y; albo np. [20]
+  auto_reply_in_threads: true    # reply in inline threads where the bot already replied, without repeating the trigger
+  watch_prs: []                  # empty = all open PRs; or e.g. [20]
   watch_commit_comments: true
 
 sources:
   poller:
     enabled: true
-    interval: 15s                # z webhookiem można podnieść np. do 5m jako fallback
+    interval: 15s                # with webhooks enabled, you can raise this e.g. to 5m as a fallback
   webhook:
     enabled: false
     path: "/webhooks/github"
@@ -38,13 +38,13 @@ agent:
   timeout: 5m
   max_concurrency: 1
   max_attempts: 3
-  # Opcjonalne ustawienia wywołania agy (1.6.5+):
+  # Optional agy invocation settings (1.6.5+):
   skip_permissions: true         # --dangerously-skip-permissions
   disable_slash_commands: true   # --disable-slash-commands
-  no_server: true                # --no-server (izolowany embedded server na worktree)
-  mode: ""                       # opcjonalnie: "auto" | "accept-edits" | "plan"
-  effort: ""                     # opcjonalnie: "none" | "low" | "medium" | "high" | "xhigh" | "max"
-  sandbox: false                 # opcjonalnie: --sandbox
+  no_server: true                # --no-server (isolated embedded server per worktree)
+  mode: ""                       # optional: "auto" | "accept-edits" | "plan"
+  effort: ""                     # optional: "none" | "low" | "medium" | "high" | "xhigh" | "max"
+  sandbox: false                 # optional: --sandbox
   output_format: "text"
   prompt_mode: "auto"            # "auto" | "arg" | "stdin"
   max_arg_bytes: 65536

@@ -5,8 +5,7 @@ services:
       dockerfile: Dockerfile
     image: pr-agy-bot:local
     container_name: pr-agy-bot
-    # Na Apple Silicon (M1/M2/M3/M4), jeśli instalator agy nie dostarcza binarki linux/arm64,
-    # odkomentuj poniższą linię:
+    # On Apple Silicon (M1/M2/M3/M4), uncomment below if the agy installer lacks a linux/arm64 binary:
     # platform: linux/amd64
     restart: unless-stopped
     user: "1000:1000"
@@ -33,9 +32,9 @@ services:
       - ./config.yaml:/config/config.yaml:ro
     secrets:
       - github_app_private_key
-      # Alternatywnie (jeśli używasz PAT zamiast GitHub App):
+      # Alternative (if using a PAT instead of a GitHub App):
       # - github_token
-      # Odkomentuj po włączeniu sources.webhook.enabled: true w config.yaml:
+      # Uncomment after enabling sources.webhook.enabled: true in config.yaml:
       # - github_webhook_secret
     healthcheck:
       test: ["CMD", "pr-agy-bot", "healthcheck", "--url", "http://127.0.0.1:8080/healthz"]
