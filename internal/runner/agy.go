@@ -18,6 +18,17 @@ const maxOutputBytes = 4 << 20 // 4 MiB cap per stream
 // ErrAuthRequired indicates that agy requires interactive OAuth re-authentication.
 var ErrAuthRequired = errors.New("agy authentication required")
 
+// interactiveAuthPromptPatterns match exact CLI login prompts emitted when agy
+// pauses waiting for interactive OAuth input, avoiding false positives on review text.
+var interactiveAuthPromptPatterns = []string{
+	"please visit the url to log in",
+	"waiting for authentication (timeout",
+	"paste the authorization code here",
+	"run 'agy login' to sign in",
+}
+
+// authErrorPatterns are broader indicators checked ONLY on stderr after a non-zero
+// exit code or empty stdout.
 var authErrorPatterns = []string{
 	"authentication required",
 	"please visit the url to log in",
@@ -175,8 +186,8 @@ func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 		}
 	}
 
-	stdoutBuf := &authWatchWriter{buf: cappedBuffer{limit: maxOutputBytes}, onAuth: onAuth}
-	stderrBuf := &authWatchWriter{buf: cappedBuffer{limit: maxOutputBytes}, onAuth: onAuth}
+	stdoutBuf := &authWatchWriter{buf: cappedBuffer{limit: maxOutputBytes}, match: isInteractiveAuthPrompt, onAuth: onAuth}
+	stderrBuf := &authWatchWriter{buf: cappedBuffer{limit: maxOutputBytes}, match: isInteractiveAuthPrompt, onAuth: onAuth}
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
@@ -196,7 +207,7 @@ func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 		if runCtx.Err() == context.DeadlineExceeded {
 			return res, fmt.Errorf("agy timed out after %s: %s", timeout, snippet(res.Stderr))
 		}
-		if isAuthError(res.Stderr) || isAuthError(res.Stdout) {
+		if isAuthError(res.Stderr) || isInteractiveAuthPrompt(res.Stdout) {
 			return res, fmt.Errorf("%w: %s", ErrAuthRequired, snippet(firstNonEmpty(res.Stderr, res.Stdout)))
 		}
 		return res, fmt.Errorf("agy exited with error: %w (stderr: %s)", err, snippet(res.Stderr))
@@ -212,9 +223,17 @@ func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 	return res, nil
 }
 
+func isInteractiveAuthPrompt(s string) bool {
+	return containsAnyFold(s, interactiveAuthPromptPatterns)
+}
+
 func isAuthError(s string) bool {
+	return containsAnyFold(s, authErrorPatterns)
+}
+
+func containsAnyFold(s string, patterns []string) bool {
 	lower := strings.ToLower(s)
-	for _, pat := range authErrorPatterns {
+	for _, pat := range patterns {
 		if strings.Contains(lower, pat) {
 			return true
 		}
@@ -241,6 +260,7 @@ type authWatchWriter struct {
 	mu     sync.Mutex
 	buf    cappedBuffer
 	tail   string
+	match  func(string) bool
 	onAuth func()
 }
 
@@ -252,7 +272,7 @@ func (w *authWatchWriter) Write(p []byte) (int, error) {
 	if len(w.tail) > 2048 {
 		w.tail = w.tail[len(w.tail)-2048:]
 	}
-	matched := isAuthError(w.tail)
+	matched := w.match != nil && w.match(w.tail)
 	w.mu.Unlock()
 
 	if matched && w.onAuth != nil {

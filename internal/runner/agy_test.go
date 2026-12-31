@@ -123,6 +123,29 @@ sleep 30`)
 	}
 }
 
+func TestAgyRunnerDoesNotFalsePositiveAuthOnReviewStdout(t *testing.T) {
+	reviewText := strings.Join([]string{
+		"Overall solid. Issues found:",
+		"- Unauthenticated public /metrics endpoint",
+		"- Should return 401 Unauthorized when token expired",
+		"- Ensure authentication required middleware covers sign in callback",
+	}, "\n")
+	fakeBin := writeFakeAgy(t, "cat <<'EOF'\n"+reviewText+"\nEOF")
+	r := &AgyRunner{Binary: fakeBin, Timeout: 5 * time.Second}
+
+	res, err := r.Run(context.Background(), RunRequest{
+		WorkDir: t.TempDir(),
+		Model:   "Gemini Neon (High)",
+		Prompt:  "review",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for normal review stdout: %v", err)
+	}
+	if strings.TrimSpace(res.Stdout) != reviewText {
+		t.Fatalf("stdout mismatch:\ngot:\n%s\nwant:\n%s", res.Stdout, reviewText)
+	}
+}
+
 func TestAgyRunnerUsesStdinForLargePrompts(t *testing.T) {
 	fakeBin := writeFakeAgy(t, `cat`)
 	r := &AgyRunner{
