@@ -1,191 +1,113 @@
-# `pr-agy-bot`
+# `agent-jajo` (`pr-agy-bot`)
 
-Lokalny / self-hosted bot w Go do code review i odpowiadania na pytania pod Pull Requestami na GitHubie, uruchamiany w kontenerze Docker. Wykorzystuje **Antigravity CLI (`agy`)** w trybie headless na koncie **Google AI Pro** (OAuth, bez `GEMINI_API_KEY`).
+Self-hosted GitHub PR review & Q&A bot in Go, running in a hardened Docker container. Executes a headless local AI CLI (`agy` by default via OAuth, no API keys; swappable via `runner.Runner`) inside ephemeral `git worktree`s on `tmpfs`, and posts replies directly through the GitHub API as a GitHub App (`[bot]`) or PAT.
 
----
-
-## Najważniejsze cechy
-
-- **Pełna separacja odpowiedzialności:** `agy` nigdy nie dostaje `GITHUB_TOKEN`, nie komunikuje się z GitHubem i działa w odizolowanym `git worktree` (na `tmpfs`) z jawnie wyczyszczonym środowiskiem (`HOME`, `PATH`, `TERM`, `LANG`).
-- **4 typy komentarzy GitHub REST API:**
-  1. `pull_request_review_comment` — inline na linii diffa (świadomość wątków po `root_id`, checkout `comment.commit_id`, odpowiedź do `/pulls/{pr}/comments/{root_id}/replies`).
-  2. `issue_comment` — główne komentarze pod PR (checkout `pr.head.sha`, odpowiedź do `/issues/{pr}/comments`).
-  3. `pull_request_review` — podsumowanie przy „Submit review” (checkout `pr.head.sha`, odpowiedź do `/issues/{pr}/comments`).
-  4. `commit_comment` — komentarze bezpośrednio pod commitem PR (checkout `comment.commit_id`, odpowiedź do `/commits/{sha}/comments` z zachowaniem `path` i `position`).
-- **Brak pętli nieskończonej i idempotencja:** każda odpowiedź bota zawiera stopkę z ukrytym markerem `<!-- agy-bot reply-to:<type>:<comment_id> -->`, który jest sprawdzany zarówno w kolejce SQLite (`UNIQUE(event_key)`), jak i w komentarzach pobranych z GitHuba.
-- **ETag caching (`If-None-Match` / `304 Not Modified`)** zapisywany w SQLite — minimalne zużycie rate limitu GitHuba.
-- **Architektura gotowa pod webhooki:** `PollerSource` (MVP) i `WebhookSource` (`internal/source/webhook.go` z weryfikacją HMAC-SHA256) emitują ten sam `domain.CommentEvent` do kolejki SQLite (`modernc.org/sqlite`, czyste Go bez CGO). `Worker` nie zna źródła zdarzeń.
-- **Zero tokenu w `.git/config`:** `git fetch` przekazuje token wyłącznie w pamięci przez `http.extraHeader`.
-- **Ochrona przed starymi komentarzami:** przy pierwszym starcie zapisywany jest aktualny timestamp (`started_at` w SQLite); można go nadpisać flagą `--since` (RFC3339).
-- **Reakcja 👀 (`eyes`)** dodawana od razu po pobraniu zadania (tam gdzie wspiera ją GitHub API).
-- **Obsługa wygaśnięcia sesji OAuth:** wykrywa błąd logowania `agy`, przechodzi w stan `auth_required` widoczny w `/healthz` (HTTP `503`), wstrzymuje retry bez zużywania prób i podaje komendę do ponownego zalogowania.
-
----
-
-## Architektura
+## Architecture
 
 ```text
-PollerSource (MVP) ──┐
-                     ├─► SQLite Queue (UNIQUE event_key) ─► Worker ─► Hydrate ─► git worktree (tmpfs) ─► agy (clean env) ─► GitHub API reply
-WebhookSource (opt) ─┘
+PollerSource (ETag/304) ──┐
+                          ├─► SQLite Queue (UNIQUE event_key) ─► Worker ─► Hydrator ─► git worktree (tmpfs) ─► agy (clean env) ─► GitHub API
+WebhookSource (HMAC)   ───┘
 ```
 
-Struktura katalogów:
+- **Decoupled sources & worker:** `PollerSource` (default) and `WebhookSource` (`internal/source/webhook.go`) emit the same thin `domain.CommentEvent`. Pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) handles deduplication, crash recovery (`running` -> `pending`), retries with backoff, and ETag caching.
+- **4 GitHub comment surfaces:**
 
-```text
-pr-agy-bot/
-├── Dockerfile
-├── docker-compose.yml
-├── config.example.yaml
-├── cmd/pr-agy-bot/main.go       # watch, once, healthcheck, agy
-└── internal/
-    ├── config/config.go
-    ├── domain/event.go
-    ├── source/
-    │   ├── poller.go
-    │   └── webhook.go
-    ├── queue/sqlite.go
-    ├── github/
-    │   ├── client.go
-    │   └── hydrator.go
-    ├── git/worktree.go
-    ├── prompt/builder.go
-    ├── runner/agy.go
-    ├── worker/worker.go
-    └── server/http.go
-```
+  | Type | Checkout | Reply target | Eyes reaction |
+  | :--- | :--- | :--- | :--- |
+  | `pull_request_review_comment` | `comment.commit_id` | `/pulls/{pr}/comments/{root_id}/replies` | REST |
+  | `issue_comment` | `pr.head.sha` | `/issues/{pr}/comments` | REST |
+  | `pull_request_review` | `pr.head.sha` | `/issues/{pr}/comments` | GraphQL `addReaction` (`node_id`) |
+  | `commit_comment` | `comment.commit_id` | `/commits/{sha}/comments` (`path`, `position`) | REST |
 
----
+- **Thread auto-reply (`auto_reply_in_threads: true`):** Once the bot replies in an inline thread (`pull_request_review_comment` or inline `commit_comment` with `path` + `position`), follow-ups from `allowed_authors` no longer need the trigger and inherit the thread's latest model tier. Top-level PR comments and non-bot threads stay trigger-gated.
+- **Short, direct prompt:** Enforces concise, plain-language replies (1–4 sentences or 3–5 tight bullets, inline `suggestion` blocks when applicable) with XML delimiter isolation for untrusted PR/comment data.
 
-## Szybki start krok po kroku
+## Security & Reliability
 
-### 1. Skonfiguruj dostęp do GitHuba: GitHub App (rekomendowane) lub Fine-grained PAT
+- **No GitHub creds in agent:** `agy` runs with an explicit allowlisted env (`HOME`, `PATH`, `TERM`, `LANG`, `XDG_CACHE_HOME`), never receives `GITHUB_TOKEN`/`.pem`, and never calls `gh`.
+- **Zero creds in `.git/config`:** Bare repo in `/data/repo.git` fetches via in-memory `http.extraHeader`; tokens are redacted from git errors.
+- **GitHub App auth (`internal/github/auth.go`):** Signs RS256 JWTs (PKCS#1 or PKCS#8), auto-discovers `installation_id` (`0` in config), and caches/refreshes 1h installation tokens 5m before expiry. Static PAT remains supported.
+- **Loop & replay prevention:** Every reply carries `<!-- agy-bot reply-to:<type>:<comment_id> -->`, checked in both SQLite and fetched GitHub comments. First run stores a `started_at` cursor (override with `--since <RFC3339>`).
+- **Streaming OAuth expiry handling:** Detects interactive `agy` login prompts immediately (cancels the 60s hang), pauses queue consumption without burning attempts, and reports `auth_required` (`503`) on `GET /healthz`.
+- **Container hardening:** Non-root (`1000:1000`), `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `tmpfs /tmp` (`exec,uid=1000,gid=1000`).
 
-#### Opcja A — Prywatna GitHub App (bot odpowiada jako `<nazwa-app>[bot]`)
-1. Wejdź w **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**.
-2. Ustaw nazwę (np. `bot-jajo`), **Homepage URL** (np. `https://github.com/ubap/go-shop`), **odznacz** *Webhook → Active* i wybierz **Only on this account**.
-3. Nadaj uprawnienia **Repository permissions**:
-   - **Pull requests:** `Read and write`
-   - **Issues:** `Read and write`
-   - **Contents:** `Read and write` (jeśli używasz `watch_commit_comments: true`) lub `Read-only`
-4. Kliknij **Create GitHub App**, zanotuj **App ID**, wygeneruj **Private key (`.pem`)** i zapisz jako:
+## Quick Start
+
+### 1. Create & install a GitHub App (recommended)
+
+1. **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
+   - **Homepage URL:** your repo URL (e.g. `https://github.com/owner/repo`)
+   - **Webhook:** uncheck **Active** (not needed for polling)
+   - **Repository permissions:**
+     - **Pull requests:** `Read and write`
+     - **Issues:** `Read and write`
+     - **Contents:** `Read and write` (or `Read-only` if `watch_commit_comments: false`)
+   - **Where can this GitHub App be installed?:** `Only on this account`
+2. Note the **App ID**, generate a **Private key (`.pem`)**, and install the app on your repo (**Install App → Only select repositories**).
+3. Save the key locally:
    ```bash
-   secrets/github_app.pem
+   mkdir -p secrets
+   # move downloaded .pem here
+   mv ~/Downloads/*.private-key.pem secrets/github_app.pem
    chmod 600 secrets/github_app.pem
    ```
-5. W menu **Install App** zainstaluj aplikację na docelowym repozytorium (np. `ubap/go-shop`). `installation_id` wykryje się automatycznie przy starcie (możesz je też wpisać ręcznie).
 
-#### Opcja B — Fine-grained PAT (alternatywnie)
-1. Wejdź w **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
-2. Wybierz **Repository access: Only select repositories** i wskaż jedno docelowe repozytorium (np. `ubap/go-shop`).
-3. Nadaj minimalne uprawnienia **Repository permissions**:
-   - **Contents:** `Read-only` (clone/fetch w `git` i komentarze commitów)
-   - **Pull requests:** `Read and write` (odczyt PR/review/komentarzy i odpowiedzi inline)
-   - **Issues:** `Read and write` (komentarze pod PR i reakcje 👀)
-4. Zapisz token do `secrets/github_token.txt` (`chmod 600`), zakomentuj `github.app` w `config.yaml`, odkomentuj `token_file` oraz `github_token` w `docker-compose.yml`.
+> **PAT fallback:** Set `app.app_id: 0`, uncomment `token_file` in `config.yaml` and `github_token` in `docker-compose.yml`, and store a fine-grained PAT (`Contents: Read`, `Pull requests: R/W`, `Issues: R/W`) in `secrets/github_token.txt` (`chmod 600`).
 
-### 2. Przygotuj `config.yaml` oraz sekrety
+### 2. Configure
 
 ```bash
 cp config.example.yaml config.yaml
-mkdir -p secrets
-chmod 600 secrets/github_app.pem
 ```
 
-Edytuj `config.yaml`:
-- ustaw `github.repo` (np. `"ubap/go-shop"`),
-- ustaw `github.allowed_authors` (lista zaufanych loginów GitHub — pusta lista blokuje start aplikacji),
-- opcjonalnie ustaw `github.watch_prs` (np. `[20]`) albo zostaw `[]`, aby obserwować wszystkie otwarte PR-y,
-- dostosuj nazwy modeli `agent.model` (`@gemini`) oraz `agent.fast_model` (`@gemini-fast`).
+Key fields in `config.yaml`:
+- `github.repo`: `"owner/repo"`
+- `github.app.app_id`: your App ID (`installation_id: 0` auto-discovers)
+- `github.allowed_authors`: explicit login allowlist (empty list fails closed)
+- `github.trigger` / `github.fast_trigger`: e.g. `"/jajo"` / `"/jajo-fast"` (or `"@gemini"` / `"@gemini-fast"`)
+- `github.auto_reply_in_threads`: `true`
+- `agent.model` / `agent.fast_model`: display names or IDs from `agy models` (defaults: `"Gemini Neon (High)"`, `"Gemini Hydrogen (Medium)"`)
 
-> **Apple Silicon (M1/M2/M3/M4):**
-> Zweryfikowano, że instalator `agy 1.6.5` dostarcza natywną binarkę `linux/arm64` — obraz buduje się i działa natywnie bez emulacji. Jeśli w przyszłości instalator przestałby wspierać `arm64`, odkomentuj `platform: linux/amd64` w `docker-compose.yml`.
+### 3. Build & authenticate `agy` (one-time)
 
-### 3. Zbuduj obraz i zaloguj `agy` (jednorazowo)
-
-Sesja OAuth zapisuje się w nazwanym wolumenie `agy_auth:/home/bot/.gemini`, więc przeżywa restarty i rebuildy obrazu:
+Session persists in the `agy_auth` named volume across restarts/rebuilds. Native `linux/arm64` is supported on Apple Silicon (uncomment `platform: linux/amd64` in `docker-compose.yml` only if needed).
 
 ```bash
 docker compose build
 docker compose run --rm -it pr-bot agy login --no-browser
-```
-
-*(Alternatywnie można uruchomić pełne TUI przez `docker compose run --rm -it pr-bot agy`. Wewnątrz `ENTRYPOINT ["pr-agy-bot"]` subkomenda `agy` wykonuje `exec` na binarce `agy` z pełnym przekazaniem terminala.)*
-
-Sprawdzenie stanu logowania i dostępnych modeli:
-
-```bash
 docker compose run --rm pr-bot agy login --status
 docker compose run --rm pr-bot agy models
 ```
 
-> **Po wygaśnięciu sesji OAuth:** gdy `/healthz` zwróci `auth_required` lub zobaczysz stosowny log, uruchom ponownie `docker compose run --rm -it pr-bot agy login --no-browser`. Bot wykrywa komunikat `Authentication required` strumieniowo (przerywa wiszące oczekiwanie 60s), nie zużywa limitu prób i automatycznie wznawia kolejkę po zalogowaniu.
-
-### 4. Uruchom bota i sprawdź stan
+### 4. Run & inspect
 
 ```bash
 docker compose up -d
-docker compose logs -f pr-bot
-curl -s http://127.0.0.1:8080/healthz | jq .
+docker compose logs -f --tail=50 pr-bot
+curl -s http://127.0.0.1:8080/healthz
 ```
 
-Pojedynczy przebieg (np. do debugowania lub uruchomienia z crona):
-
-```bash
-docker compose run --rm pr-bot once --config /config/config.yaml
-```
-
-Aby przy pierwszym starcie uwzględnić starsze komentarze, możesz przekazać `--since`:
+One-shot run (e.g. debugging or backfilling with `--since`):
 
 ```bash
 docker compose run --rm pr-bot once --config /config/config.yaml --since 2026-12-01T00:00:00Z
 ```
 
----
+If OAuth expires (`/healthz` returns `503` with `auth_required`), re-run `docker compose run --rm -it pr-bot agy login --no-browser` — queued jobs resume automatically.
 
-## Użycie w Pull Requestach
+## Enabling Webhooks (Optional)
 
-Dodaj komentarz od użytkownika z `allowed_authors`:
-- `@gemini` — uruchamia model z `agent.model` (domyślnie `Gemini Neon (High)`).
-- `@gemini-fast` — uruchamia model z `agent.fast_model` (domyślnie `Gemini Hydrogen (Medium)`).
+1. Generate a secret: `openssl rand -hex 32 > secrets/github_webhook_secret.txt && chmod 600 secrets/github_webhook_secret.txt`.
+2. Uncomment `github_webhook_secret` in `docker-compose.yml`.
+3. In `config.yaml`, set `sources.webhook.enabled: true` and raise `sources.poller.interval` (e.g. `5m`) as a safety fallback.
+4. Expose `http://127.0.0.1:8080/webhooks/github` via Cloudflare Tunnel or Tailscale Funnel and subscribe the GitHub App/repo webhook to `issue_comment`, `pull_request_review`, `pull_request_review_comment`, and `commit_comment`.
 
----
+## Extending & Development
 
-## Przyszłe włączenie webhooków GitHuba
-
-Bot ma już gotowy handler `internal/source/webhook.go` z weryfikacją HMAC-SHA256 (`X-Hub-Signature-256`). Aby go włączyć:
-
-1. Wygeneruj losowy sekret i zapisz go do `secrets/github_webhook_secret.txt`:
-   ```bash
-   openssl rand -hex 32 > secrets/github_webhook_secret.txt
-   chmod 600 secrets/github_webhook_secret.txt
-   ```
-2. Odkomentuj `github_webhook_secret` w `docker-compose.yml`.
-3. W `config.yaml` ustaw:
-   ```yaml
-   sources:
-     poller:
-       enabled: true
-       interval: 5m        # bezpieczny fallback na wypadek utraconych dostaw webhooka
-     webhook:
-       enabled: true
-       path: "/webhooks/github"
-       secret_file: "/run/secrets/github_webhook_secret"
-   ```
-4. Wystaw `http://127.0.0.1:8080/webhooks/github` na świat przez **Cloudflare Tunnel** (`cloudflared tunnel`) lub **Tailscale Funnel** (`tailscale funnel 8080`).
-5. W ustawieniach repozytorium na GitHubie (**Settings → Webhooks → Add webhook**):
-   - **Payload URL:** `https://<twoj-host>/webhooks/github`
-   - **Content type:** `application/json`
-   - **Secret:** zawartość `secrets/github_webhook_secret.txt`
-   - **Events:** `Issue comments`, `Pull request reviews`, `Pull request review comments`, `Commit comments`.
-6. Zrestartuj kontener: `docker compose up -d`.
-
----
-
-## Testy lokalne (bez Dockera)
-
-```bash
-go mod tidy
-go vet ./...
-go test -race ./...
-```
+- **Swapping AI CLI providers:** `worker.Worker` depends only on the `runner.Runner` interface (`internal/runner/`). Add a new implementation (e.g. Claude Code, Codex CLI) without touching sources, SQLite, git, or GitHub logic.
+- **Checks:**
+  ```bash
+  go vet ./...
+  go test -race ./...
+  ```
