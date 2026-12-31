@@ -1,0 +1,58 @@
+services:
+  pr-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pr-agy-bot:local
+    container_name: pr-agy-bot
+    # Na Apple Silicon (M1/M2/M3/M4), jeśli instalator agy nie dostarcza binarki linux/arm64,
+    # odkomentuj poniższą linię:
+    # platform: linux/amd64
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=1G,exec,uid=1000,gid=1000
+    mem_limit: 2g
+    cpus: 2.0
+    environment:
+      - HOME=/home/bot
+      - XDG_CACHE_HOME=/tmp/cache
+      - TERM=dumb
+      - LANG=C.UTF-8
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - agy_auth:/home/bot/.gemini
+      - bot_state:/data/state
+      - repo_cache:/data/repo.git
+      - ./config.yaml:/config/config.yaml:ro
+    secrets:
+      - github_app_private_key
+      # Alternatywnie (jeśli używasz PAT zamiast GitHub App):
+      # - github_token
+      # Odkomentuj po włączeniu sources.webhook.enabled: true w config.yaml:
+      # - github_webhook_secret
+    healthcheck:
+      test: ["CMD", "pr-agy-bot", "healthcheck", "--url", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  agy_auth:
+  bot_state:
+  repo_cache:
+
+secrets:
+  github_app_private_key:
+    file: ./secrets/github_app.pem
+  # github_token:
+  #   file: ./secrets/github_token.txt
+  # github_webhook_secret:
+  #   file: ./secrets/github_webhook_secret.txt

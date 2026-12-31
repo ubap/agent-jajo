@@ -1,0 +1,51 @@
+github:
+  repo: "ubap/go-shop"
+  # Opcja 1 (rekomendowana): GitHub App -> odpowiedzi jako <nazwa-app>[bot]
+  app:
+    app_id: 0                    # np. 6480551
+    installation_id: 0           # 0 = auto-detekcja dla repo
+    private_key_file: "/run/secrets/github_app_private_key"
+  # Opcja 2 (zamiast app): Fine-grained PAT (używane gdy app.app_id == 0)
+  # token_file: "/run/secrets/github_token"
+  allowed_authors: ["ubap"]
+  trigger: "@gemini"
+  fast_trigger: "@gemini-fast"
+  watch_prs: []                  # puste = wszystkie otwarte PR-y; albo np. [20]
+  watch_commit_comments: true
+
+sources:
+  poller:
+    enabled: true
+    interval: 15s                # z webhookiem można podnieść np. do 5m jako fallback
+  webhook:
+    enabled: false
+    path: "/webhooks/github"
+    secret_file: "/run/secrets/github_webhook_secret"
+
+server:
+  listen: ":8080"
+
+storage:
+  sqlite_path: "/data/state/state.db"
+  repo_cache_dir: "/data/repo.git"
+  worktree_base_dir: "/tmp"
+
+agent:
+  binary: "agy"
+  model: "Gemini Neon (High)"
+  fast_model: "Gemini Hydrogen (Medium)"
+  timeout: 5m
+  max_concurrency: 1
+  max_attempts: 3
+  # Opcjonalne ustawienia wywołania agy (1.6.5+):
+  skip_permissions: true         # --dangerously-skip-permissions
+  disable_slash_commands: true   # --disable-slash-commands
+  no_server: true                # --no-server (izolowany embedded server na worktree)
+  mode: ""                       # opcjonalnie: "auto" | "accept-edits" | "plan"
+  effort: ""                     # opcjonalnie: "none" | "low" | "medium" | "high" | "xhigh" | "max"
+  sandbox: false                 # opcjonalnie: --sandbox
+  output_format: "text"
+  prompt_mode: "auto"            # "auto" | "arg" | "stdin"
+  max_arg_bytes: 65536
+  auth_retry_interval: 60s
+  extra_args: []

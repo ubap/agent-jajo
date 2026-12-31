@@ -1,0 +1,22 @@
+# Local config & secrets
+config.yaml
+secrets/
+.env
+*.pem
+*.key
+
+# Runtime state / SQLite
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Build artifacts
+/pr-agy-bot
+/bin/
+/out/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
