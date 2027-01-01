@@ -61,9 +61,14 @@ func (f *fakeWorktree) ShowCommitStat(_ context.Context, _, _ string) (string, e
 }
 
 type fakeRunner struct {
-	model string
-	res   runner.RunResult
-	err   error
+	model        string
+	res          runner.RunResult
+	err          error
+	checkAuthErr error
+}
+
+func (f *fakeRunner) CheckAuth(_ context.Context) error {
+	return f.checkAuthErr
 }
 
 func (f *fakeRunner) Run(_ context.Context, req runner.RunRequest) (runner.RunResult, error) {
@@ -293,5 +298,25 @@ func TestWorkerAddsGraphQLReactionToPRReview(t *testing.T) {
 	}
 	if len(gh.reactions) != 1 || gh.reactions[0] != "graphql:PRR_kwDO_abc:eyes" {
 		t.Fatalf("expected GraphQL eyes reaction, got %+v", gh.reactions)
+	}
+}
+
+func TestWorkerProbeAuthUpdatesState(t *testing.T) {
+	rn := &fakeRunner{checkAuthErr: runner.ErrAuthRequired}
+	w := New(testWorkerConfig(), nil, &fakeGHAdapter{}, &fakeWorktree{}, rn, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	if ok := w.ProbeAuth(context.Background()); ok {
+		t.Fatal("expected ProbeAuth to return false when ErrAuthRequired")
+	}
+	if w.AuthStatus().State != AuthStateRequired {
+		t.Fatalf("expected auth_required state, got %+v", w.AuthStatus())
+	}
+
+	rn.checkAuthErr = nil
+	if ok := w.ProbeAuth(context.Background()); !ok {
+		t.Fatal("expected ProbeAuth to return true when CheckAuth succeeds")
+	}
+	if w.AuthStatus().State != AuthStateOK {
+		t.Fatalf("expected ok state, got %+v", w.AuthStatus())
 	}
 }

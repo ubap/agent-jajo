@@ -52,12 +52,50 @@ func TestAgyRunnerFlagsMatchAgy165(t *testing.T) {
 	}
 }
 
+func TestAgyRunnerCheckAuth(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_leak")
+	t.Setenv("GEMINI_API_KEY", "AIza_secret_leak")
+
+	okBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  env
+  exit 0
+fi
+exit 2`)
+	okRunner := &AgyRunner{Binary: okBin, AuthCheckTimeout: 5 * time.Second}
+	if err := okRunner.CheckAuth(context.Background()); err != nil {
+		t.Fatalf("CheckAuth expected nil, got %v", err)
+	}
+
+	// Verify sanitized env on CheckAuth too (ensure env output doesn't leak secrets via error on fail).
+	failBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  env >&2
+  exit 1
+fi
+exit 2`)
+	failRunner := &AgyRunner{Binary: failBin, AuthCheckTimeout: 5 * time.Second}
+	err := failRunner.CheckAuth(context.Background())
+	if !errors.Is(err, ErrAuthRequired) {
+		t.Fatalf("CheckAuth expected ErrAuthRequired, got %v", err)
+	}
+	for _, forbidden := range []string{"GITHUB_TOKEN", "ghp_secret_leak", "GEMINI_API_KEY", "AIza_secret_leak"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Fatalf("CheckAuth env leaked %q: %s", forbidden, err.Error())
+		}
+	}
+}
+
 func TestAgyRunnerSanitizesEnvironment(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "ghp_super_secret_token")
 	t.Setenv("GEMINI_API_KEY", "AIza_should_not_leak")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "aws_should_not_leak")
 
-	fakeBin := writeFakeAgy(t, `env`)
+	fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  exit 0
+fi
+env`)
 	r := &AgyRunner{
 		Binary:               fakeBin,
 		Timeout:              5 * time.Second,
@@ -88,22 +126,14 @@ func TestAgyRunnerSanitizesEnvironment(t *testing.T) {
 	}
 }
 
-func TestAgyRunnerDetectsAuthExpired(t *testing.T) {
-	fakeBin := writeFakeAgy(t, `echo "Error: authentication required. Please log in again." >&2; exit 1`)
-	r := &AgyRunner{Binary: fakeBin, Timeout: 5 * time.Second}
-
-	_, err := r.Run(context.Background(), RunRequest{
-		WorkDir: t.TempDir(),
-		Model:   "Gemini Neon (High)",
-		Prompt:  "review",
-	})
-	if !errors.Is(err, ErrAuthRequired) {
-		t.Fatalf("expected ErrAuthRequired, got %v", err)
-	}
-}
-
-func TestAgyRunnerCancelsInteractiveOAuthPromptImmediately(t *testing.T) {
-	fakeBin := writeFakeAgy(t, `echo "Authentication required. Please visit the URL to log in:"
+func TestAgyRunnerRunFailsFastWhenUnauthenticated(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "should-not-run")
+	fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  echo "Error: not signed in; run 'agy login' to sign in" >&2
+  exit 1
+fi
+touch "`+marker+`"
 sleep 30`)
 	r := &AgyRunner{Binary: fakeBin, Timeout: 20 * time.Second}
 
@@ -119,8 +149,60 @@ sleep 30`)
 		t.Fatalf("expected ErrAuthRequired, got %v (elapsed %s)", err, elapsed)
 	}
 	if elapsed > 3*time.Second {
-		t.Fatalf("expected immediate cancellation (< 3s), took %s", elapsed)
+		t.Fatalf("expected fast failure (< 3s), took %s", elapsed)
 	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("agy -p must not be invoked when CheckAuth fails")
+	}
+}
+
+func TestAgyRunnerPostFailureAuthVerification(t *testing.T) {
+	t.Run("mid-run session expiry returns ErrAuthRequired", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "logged-in")
+		if err := os.WriteFile(marker, []byte("1"), 0o600); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+		fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  test -f "`+marker+`"
+  exit $?
+fi
+rm -f "`+marker+`"
+echo "unexpected failure" >&2
+exit 1`)
+		r := &AgyRunner{Binary: fakeBin, Timeout: 5 * time.Second}
+
+		_, err := r.Run(context.Background(), RunRequest{
+			WorkDir: t.TempDir(),
+			Model:   "Gemini Neon (High)",
+			Prompt:  "review",
+		})
+		if !errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("expected ErrAuthRequired after mid-run expiry, got %v", err)
+		}
+	})
+
+	t.Run("runtime error mentioning 401 while authenticated is NOT ErrAuthRequired", func(t *testing.T) {
+		fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  exit 0
+fi
+echo "upstream returned 401 unauthorized" >&2
+exit 1`)
+		r := &AgyRunner{Binary: fakeBin, Timeout: 5 * time.Second}
+
+		_, err := r.Run(context.Background(), RunRequest{
+			WorkDir: t.TempDir(),
+			Model:   "Gemini Neon (High)",
+			Prompt:  "review",
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if errors.Is(err, ErrAuthRequired) {
+			t.Fatalf("did not expect ErrAuthRequired while login --status passes: %v", err)
+		}
+	})
 }
 
 func TestAgyRunnerDoesNotFalsePositiveAuthOnReviewStdout(t *testing.T) {
@@ -129,8 +211,15 @@ func TestAgyRunnerDoesNotFalsePositiveAuthOnReviewStdout(t *testing.T) {
 		"- Unauthenticated public /metrics endpoint",
 		"- Should return 401 Unauthorized when token expired",
 		"- Ensure authentication required middleware covers sign in callback",
+		"- Handle 'Please visit the URL to log in' redirect cleanly",
 	}, "\n")
-	fakeBin := writeFakeAgy(t, "cat <<'EOF'\n"+reviewText+"\nEOF")
+	fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  exit 0
+fi
+cat <<'EOF'
+`+reviewText+`
+EOF`)
 	r := &AgyRunner{Binary: fakeBin, Timeout: 5 * time.Second}
 
 	res, err := r.Run(context.Background(), RunRequest{
@@ -147,7 +236,11 @@ func TestAgyRunnerDoesNotFalsePositiveAuthOnReviewStdout(t *testing.T) {
 }
 
 func TestAgyRunnerUsesStdinForLargePrompts(t *testing.T) {
-	fakeBin := writeFakeAgy(t, `cat`)
+	fakeBin := writeFakeAgy(t, `
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  exit 0
+fi
+cat`)
 	r := &AgyRunner{
 		Binary:      fakeBin,
 		Timeout:     5 * time.Second,

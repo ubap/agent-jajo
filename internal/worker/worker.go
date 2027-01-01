@@ -147,9 +147,41 @@ func (w *Worker) isAuthPaused(now time.Time) bool {
 	return w.authState == AuthStateRequired && now.Before(w.nextAuthCheck)
 }
 
+func (w *Worker) needsAuthReprobe(now time.Time) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.authState == AuthStateRequired && !now.Before(w.nextAuthCheck)
+}
+
+// ProbeAuth checks runner authentication deterministically via CheckAuth and updates
+// the worker's AuthStatus (visible on /healthz). Returns true when authenticated.
+func (w *Worker) ProbeAuth(ctx context.Context) bool {
+	err := w.runner.CheckAuth(ctx)
+	if err == nil {
+		if w.AuthStatus().State == AuthStateRequired {
+			w.logger.Info("agy authentication restored; resuming queue consumption")
+		}
+		w.setAuthOK()
+		return true
+	}
+	if errors.Is(err, runner.ErrAuthRequired) {
+		w.setAuthRequired(err)
+		w.logger.Error("agy authentication required; pausing queue consumption",
+			"action", AuthHintText,
+			"retry_after", w.cfg.Agent.AuthRetryInterval,
+			"error", err,
+		)
+		return false
+	}
+	w.logger.Warn("agy auth status probe failed", "error", err)
+	return false
+}
+
 // Run continuously claims and executes pending jobs until ctx is cancelled.
 func (w *Worker) Run(ctx context.Context) error {
 	w.logger.Info("worker started", "max_concurrency", cap(w.sem))
+	w.ProbeAuth(ctx)
+
 	var wg sync.WaitGroup
 	ticker := time.NewTicker(defaultPollQueueInterval)
 	defer ticker.Stop()
@@ -162,6 +194,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 
 		now := time.Now().UTC()
+		if w.needsAuthReprobe(now) {
+			w.ProbeAuth(ctx)
+		}
 		if !w.isAuthPaused(now) {
 			// Acquire semaphore slot before claiming so we don't hold jobs in "running" waiting for a slot.
 			select {
